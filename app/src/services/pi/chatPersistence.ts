@@ -15,6 +15,11 @@ interface ChatMessage {
   role: 'user' | 'assistant';
   content: string;
   timestamp: number;
+  /** Optional PDF region image, stored without the data URL prefix. */
+  images?: Array<{
+    data: string;
+    mimeType: string;
+  }>;
   /** For user messages with a book selection — displayed as a compact quote */
   selection?: {
     text: string;

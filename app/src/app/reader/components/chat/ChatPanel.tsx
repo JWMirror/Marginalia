@@ -1,15 +1,15 @@
 'use client';
 
 import React, { useCallback, useEffect, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react';
-import { FiSend, FiX, FiTrash2, FiPlus, FiCode, FiSearch, FiGlobe } from 'react-icons/fi';
+import { FiSend, FiX, FiTrash2, FiPlus, FiCode, FiSearch, FiGlobe, FiImage } from 'react-icons/fi';
 import { BsPin, BsPinFill } from 'react-icons/bs';
 import clsx from 'clsx';
-import DOMPurify from 'dompurify';
-import { marked } from 'marked';
 
 import { useChatStore } from '@/store/chatStore';
 import { useApiKeyStore } from '@/store/apiKeyStore';
 import { useSidebarStore } from '@/store/sidebarStore';
+import { useBookDataStore } from '@/store/bookDataStore';
+import { useMultimodalStore } from '@/store/multimodalStore';
 
 import { createReadingAgent, buildSystemPrompt, buildUserMessageWithContext, chatMessagesToAgentMessages, webSearchTool } from '@/services/pi/agent';
 import {
@@ -23,11 +23,37 @@ import {
 } from '@/services/pi/chatPersistence';
 import type { Agent } from '@mariozechner/pi-agent-core';
 import type { AgentEvent } from '@mariozechner/pi-agent-core';
+import type { ImageContent } from '@mariozechner/pi-ai';
 import ModelSelector from './ModelSelector';
 import InspectOverlay from './InspectOverlay';
+import MarkdownContent from './MarkdownContent';
 
 function generateId(): string {
   return Date.now().toString(36) + Math.random().toString(36).substring(2, 8);
+}
+
+function getAgentError(message: unknown): string | null {
+  if (!message || typeof message !== 'object') return null;
+  const candidate = message as { errorMessage?: unknown; stopReason?: unknown };
+  if (typeof candidate.errorMessage === 'string' && candidate.errorMessage.trim()) {
+    return candidate.errorMessage;
+  }
+  if (candidate.stopReason === 'error') return 'AI request failed without an error message.';
+  return null;
+}
+
+function logAgentError(errorMessage: string): void {
+  console.error('[Marginalia AI] agent_error', {
+    error: errorMessage
+      .replace(/Bearer\s+\S+/gi, 'Bearer <redacted>')
+      .replace(/(?:access_token|refresh_token|authorization)[=:][^\s,;]+/gi, '$1=<redacted>')
+      .replace(/sk-[A-Za-z0-9._-]+/g, '<redacted>')
+      .slice(0, 300),
+  });
+}
+
+function isCodexAuthError(errorMessage: string): boolean {
+  return /401|oauth access token.*expired|access token.*expired/i.test(errorMessage);
 }
 
 const ChatPanel: React.FC = () => {
@@ -36,7 +62,7 @@ const ChatPanel: React.FC = () => {
     pendingContext, currentChapter,
     bookTitle, bookAuthor, bookHash, currentChapterText,
     conversationId,
-    provider, modelId, webSearchEnabled,
+    provider, modelId, modelApi, webSearchEnabled,
     setOpen, setPinned, setPanelWidth, setPendingContext,
     setConversationId, setWebSearchEnabled,
   } = useChatStore();
@@ -65,8 +91,19 @@ const ChatPanel: React.FC = () => {
     document.addEventListener('pointerup', onUp);
   };
 
-  const { getKey, loadExternalTokens } = useApiKeyStore();
+  const { getKey, removeKey, loadExternalTokens } = useApiKeyStore();
   const { sideBarBookKey } = useSidebarStore();
+  const bookData = useBookDataStore((state) =>
+    sideBarBookKey ? state.booksData[sideBarBookKey.split('-')[0] || ''] : null,
+  );
+  const {
+    isSelectingRegion,
+    regionImage,
+    regionError,
+    setRegionSelectionActive,
+    clearRegionImage,
+  } = useMultimodalStore();
+  const canSelectPdfRegion = bookData?.book?.format === 'PDF';
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [conversations, setConversations] = useState<ConversationMeta[]>([]);
   const [input, setInput] = useState('');
@@ -81,7 +118,8 @@ const ChatPanel: React.FC = () => {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const currentBookHash = useRef<string>('');
 
-  // Auto-load Claude Code OAuth token on mount
+  // Load external credentials on mount so the model selector can show the
+  // available providers. Credentials are reloaded before every request too.
   useEffect(() => {
     loadExternalTokens();
   }, [loadExternalTokens]);
@@ -158,28 +196,49 @@ const ChatPanel: React.FC = () => {
 
   // Create/recreate agent when provider/model changes
   const getOrCreateAgent = useCallback(() => {
-    if (!agentRef.current || agentRef.current.state?.model?.id !== modelId) {
+    if (
+      !agentRef.current ||
+      agentRef.current.state?.model?.id !== modelId ||
+      agentRef.current.state?.model?.provider !== provider
+    ) {
       agentRef.current = createReadingAgent({
         provider,
         modelId,
-        getApiKey: (p: string) => getKey(p),
+        modelApi,
+        getApiKey: async (p: string) => {
+          if (p === 'openai-codex') await loadExternalTokens();
+          return getKey(p);
+        },
       });
     }
     return agentRef.current;
-  }, [provider, modelId, getKey]);
+  }, [provider, modelApi, modelId, getKey, loadExternalTokens]);
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text && !pendingContext) return;
+    if (!text && !pendingContext && !regionImage) return;
     if (isStreaming) return;
 
+    const authResult = await loadExternalTokens();
     const apiKey = getKey(provider);
     if (!apiKey) {
+      if (provider === 'openai-codex' && authResult.codex === 'expired') {
+        setError('Codex OAuth access token has expired. Run `codex login`, then send the message again.');
+        return;
+      }
       setError(`No auth token found for ${provider}. Make sure Claude Code or Codex CLI is logged in.`);
       return;
     }
 
     const agent = getOrCreateAgent();
+
+    if (regionImage) {
+      const inputModalities = agent.state.model.input;
+      if (!Array.isArray(inputModalities) || !inputModalities.includes('image')) {
+        setError('当前模型不支持图片输入，请切换到支持视觉理解的模型后重试。');
+        return;
+      }
+    }
 
     agent.setSystemPrompt(buildSystemPrompt({
       bookTitle,
@@ -190,9 +249,11 @@ const ChatPanel: React.FC = () => {
     }));
     agent.setTools(webSearchEnabled ? [webSearchTool] : []);
 
+    const promptText = text || (regionImage ? 'What is shown in this region?' : 'What does this mean?');
+
     // Build full context message for the AI (includes surrounding text, chapter refs)
     const aiContent = buildUserMessageWithContext(
-      text,
+      promptText,
       pendingContext ? {
         selectedText: pendingContext.selectedText,
         surroundingText: pendingContext.surroundingText,
@@ -203,8 +264,9 @@ const ChatPanel: React.FC = () => {
     // Store user message with selection metadata for nice UI rendering
     const userMsg: ChatMessage = {
       role: 'user',
-      content: text || 'What does this mean?',
+      content: promptText,
       timestamp: Date.now(),
+      ...(regionImage ? { images: [regionImage] } : {}),
       ...(pendingContext ? {
         selection: {
           text: pendingContext.selectedText,
@@ -216,6 +278,8 @@ const ChatPanel: React.FC = () => {
     setInput('');
     if (inputRef.current) inputRef.current.style.height = 'auto';
     setPendingContext(null);
+    setRegionSelectionActive(false);
+    clearRegionImage();
     setIsStreaming(true);
     setStreamingContent('');
     setError(null);
@@ -234,6 +298,18 @@ const ChatPanel: React.FC = () => {
       if (event.type === 'message_end') {
         const msg = event.message;
         if (msg.role === 'assistant') {
+          const agentError = getAgentError(msg);
+          if (agentError) {
+            logAgentError(agentError);
+            if (provider === 'openai-codex' && isCodexAuthError(agentError)) {
+              removeKey('openai-codex');
+            }
+            setError(agentError);
+            setIsStreaming(false);
+            setStreamingContent('');
+            accumulatedText = '';
+            return;
+          }
           let textContent = accumulatedText;
           if (!textContent) {
             textContent = msg.content
@@ -262,6 +338,16 @@ const ChatPanel: React.FC = () => {
         setActiveTool(null);
       }
       if (event.type === 'agent_end') {
+        const agentError = event.messages
+          .map((message) => getAgentError(message))
+          .find((message): message is string => Boolean(message));
+        if (agentError) {
+          logAgentError(agentError);
+          if (provider === 'openai-codex' && isCodexAuthError(agentError)) {
+            removeKey('openai-codex');
+          }
+          setError(agentError);
+        }
         setStreamingContent('');
         setIsStreaming(false);
         setActiveTool(null);
@@ -269,9 +355,26 @@ const ChatPanel: React.FC = () => {
     });
 
     try {
-      await agent.prompt(aiContent);
+      const images: ImageContent[] = regionImage
+        ? [{ type: 'image', data: regionImage.data, mimeType: regionImage.mimeType }]
+        : [];
+      await agent.prompt(aiContent, images.length > 0 ? images : undefined);
+      const agentError = agent.state.error;
+      if (agentError) {
+        logAgentError(agentError);
+        if (provider === 'openai-codex' && isCodexAuthError(agentError)) {
+          removeKey('openai-codex');
+        }
+        setError(agentError);
+        setIsStreaming(false);
+        setStreamingContent('');
+      }
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : 'Unknown error';
+      logAgentError(errMsg);
+      if (provider === 'openai-codex' && isCodexAuthError(errMsg)) {
+        removeKey('openai-codex');
+      }
       setError(errMsg);
       setIsStreaming(false);
       setStreamingContent('');
@@ -296,6 +399,8 @@ const ChatPanel: React.FC = () => {
     setMessages([]);
     setStreamingContent('');
     setError(null);
+    clearRegionImage();
+    setRegionSelectionActive(false);
     if (agentRef.current) {
       agentRef.current.replaceMessages([]);
     }
@@ -315,6 +420,8 @@ const ChatPanel: React.FC = () => {
     setMessages([]);
     setStreamingContent('');
     setError(null);
+    clearRegionImage();
+    setRegionSelectionActive(false);
     if (agentRef.current) {
       agentRef.current.replaceMessages([]);
     }
@@ -334,11 +441,6 @@ const ChatPanel: React.FC = () => {
     setError(null);
     const agent = getOrCreateAgent();
     agent.replaceMessages(loaded.length > 0 ? chatMessagesToAgentMessages(loaded, provider, modelId) : []);
-  };
-
-  const renderMarkdown = (content: string) => {
-    const html = marked.parse(content, { async: false }) as string;
-    return DOMPurify.sanitize(html);
   };
 
   if (!isOpen) return null;
@@ -448,13 +550,18 @@ const ChatPanel: React.FC = () => {
                       )}
                     </div>
                   )}
+                  {msg.images?.map((image, imageIndex) => (
+                    <img
+                      key={imageIndex}
+                      src={`data:${image.mimeType};base64,${image.data}`}
+                      alt='Selected PDF region'
+                      className='mb-2 max-h-40 max-w-full rounded border border-white/30 object-contain'
+                    />
+                  ))}
                   <span className='whitespace-pre-wrap'>{msg.content}</span>
                 </div>
               ) : (
-                <div
-                  className='prose prose-sm max-w-none'
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(msg.content) }}
-                />
+                <MarkdownContent content={msg.content} className='prose prose-sm max-w-none' />
               )}
             </div>
           </div>
@@ -462,9 +569,9 @@ const ChatPanel: React.FC = () => {
         {streamingContent && (
           <div className='chat chat-start'>
             <div className='chat-bubble bg-base-200 text-base-content text-sm'>
-              <div
+              <MarkdownContent
+                content={streamingContent}
                 className='prose prose-sm max-w-none'
-                dangerouslySetInnerHTML={{ __html: renderMarkdown(streamingContent) }}
               />
             </div>
           </div>
@@ -491,6 +598,28 @@ const ChatPanel: React.FC = () => {
       </div>
 
       {/* Pending context preview */}
+      {(regionImage || regionError) && (
+        <div className='border-t border-base-300 px-3 py-2 bg-base-200/50'>
+          {regionImage && (
+            <div className='flex items-start gap-2'>
+              <img
+                src={`data:${regionImage.mimeType};base64,${regionImage.data}`}
+                alt='Selected PDF region preview'
+                className='max-h-24 max-w-[180px] rounded border border-base-300 object-contain'
+              />
+              <button
+                className='btn btn-ghost btn-xs btn-square shrink-0'
+                onClick={clearRegionImage}
+                title='Remove selected image'
+                aria-label='Remove selected image'
+              >
+                <FiX size={12} />
+              </button>
+            </div>
+          )}
+          {regionError && <div className='mt-1 text-xs text-error'>{regionError}</div>}
+        </div>
+      )}
       {pendingContext && (
         <div className='border-t border-base-300 px-3 py-2 bg-base-200/50'>
           <div className='flex items-start gap-2'>
@@ -510,6 +639,22 @@ const ChatPanel: React.FC = () => {
       {/* Input */}
       <div className='border-t border-base-300 px-3 py-2'>
         <div className='flex items-center gap-2 rounded-lg border border-base-300 bg-base-100 px-2 py-2 focus-within:border-primary'>
+          {canSelectPdfRegion && (
+            <button
+              type='button'
+              className={clsx(
+                'btn btn-xs btn-circle shrink-0',
+                isSelectingRegion
+                  ? 'bg-primary/20 text-primary border-0'
+                  : 'btn-ghost text-base-content/60',
+              )}
+              onClick={() => setRegionSelectionActive(!isSelectingRegion)}
+              title={isSelectingRegion ? 'Cancel region selection' : 'Select PDF region'}
+              aria-label={isSelectingRegion ? 'Cancel region selection' : 'Select PDF region'}
+            >
+              <FiImage size={13} />
+            </button>
+          )}
           <button
             className={clsx(
               'btn btn-xs btn-circle shrink-0',
@@ -523,7 +668,13 @@ const ChatPanel: React.FC = () => {
           <textarea
             ref={inputRef}
             className='flex-1 resize-none bg-transparent text-sm outline-none min-h-[20px] max-h-[120px] placeholder:text-base-content/40'
-            placeholder={pendingContext ? 'Ask about this selection...' : 'Ask about the book...'}
+            placeholder={
+              regionImage
+                ? 'Ask about this image...'
+                : pendingContext
+                  ? 'Ask about this selection...'
+                  : 'Ask about the book...'
+            }
             value={input}
             onChange={(e) => {
               setInput(e.target.value);
@@ -542,7 +693,7 @@ const ChatPanel: React.FC = () => {
             <button
               className='btn btn-xs btn-circle btn-primary'
               onClick={handleSend}
-              disabled={!input.trim() && !pendingContext}
+              disabled={!input.trim() && !pendingContext && !regionImage}
               title='Send'
             >
               <FiSend size={12} />

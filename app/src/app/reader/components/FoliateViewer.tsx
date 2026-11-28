@@ -12,6 +12,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { useParallelViewStore } from '@/store/parallelViewStore';
 import { useChatStore } from '@/store/chatStore';
+import { useMultimodalStore } from '@/store/multimodalStore';
 import { useMouseEvent, useTouchEvent, useLongPressEvent } from '../hooks/useIframeEvents';
 import { usePagination } from '../hooks/usePagination';
 import { useFoliateEvents } from '../hooks/useFoliateEvents';
@@ -63,6 +64,7 @@ import { extractChapterText, findTopLevelAncestor } from '@/services/chapterExtr
 import Spinner from '@/components/Spinner';
 import ImageViewer from './ImageViewer';
 import TableViewer from './TableViewer';
+import { mountPdfRegionSelection } from '../utils/pdfRegionSelection';
 
 declare global {
   interface Window {
@@ -86,6 +88,7 @@ const FoliateViewer: React.FC<{
   const { getViewState, getProgress, getViewSettings, setViewSettings } = useReaderStore();
   const { getParallels } = useParallelViewStore();
   const { getBookData } = useBookDataStore();
+  const isSelectingRegion = useMultimodalStore((state) => state.isSelectingRegion);
   const { applyBackgroundTexture } = useBackgroundTexture();
   const _bookData = getBookData(bookKey);
   const viewState = getViewState(bookKey);
@@ -625,6 +628,45 @@ const FoliateViewer: React.FC<{
     viewSettings?.overrideColor,
     viewSettings?.invertImgColorInDark,
     viewSettings?.hideScrollbar,
+  ]);
+
+  // PDF.js renders each page into a high-resolution canvas inside its iframe.
+  // Mount the selector there so zoom, scrolling, and devicePixelRatio are
+  // resolved in the page's own coordinate space.
+  useEffect(() => {
+    if (
+      !isSelectingRegion ||
+      _bookData?.book?.format !== 'PDF' ||
+      bookDoc.rendition?.layout !== 'pre-paginated'
+    ) {
+      return;
+    }
+
+    const cleanups = new Map<Document, () => void>();
+    const syncSelectors = () => {
+      viewRef.current?.renderer.getContents().forEach(({ doc }) => {
+        if (cleanups.has(doc)) return;
+        cleanups.set(
+          doc,
+          mountPdfRegionSelection(doc, {
+            onSelected: (image) => useMultimodalStore.getState().setRegionImage(image),
+            onError: (message) => useMultimodalStore.getState().setRegionError(message),
+          }),
+        );
+      });
+    };
+
+    syncSelectors();
+    const timer = window.setInterval(syncSelectors, 150);
+    return () => {
+      window.clearInterval(timer);
+      cleanups.forEach((cleanup) => cleanup());
+      cleanups.clear();
+    };
+  }, [
+    _bookData?.book?.format,
+    bookDoc.rendition?.layout,
+    isSelectingRegion,
   ]);
 
   useEffect(() => {

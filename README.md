@@ -25,6 +25,12 @@ I built this to aid in reading technical books, where I find I constantly wish t
 
 Marginalia combines a slimmed-down fork of [Readest](https://github.com/readest/readest) (an open-source ebook reader) with [Pi](https://github.com/badlogic/pi-mono) (an AI agent framework) into a single desktop app. Read on the left, chat on the right. The AI knows what book you're reading, what chapter you're in, and has the full chapter text as context.
 
+## Local-first storage
+
+The desktop app is local-first. Imported books, reading progress, bookmarks, notes, and chat history are stored in the local application data directory. The current desktop UI does not automatically upload books or synchronize library data to Readest cloud services; legacy cloud code and metadata fields remain only for compatibility with existing data and are not used by the local import flow.
+
+AI questions are a separate external transfer: the question and the relevant book context are sent to the selected AI provider. If an image is attached, that image is sent as well. When web search is enabled, search queries are also sent to the configured search service. Do not include sensitive information in book content or questions unless you intend to share it with those services.
+
 ## Features
 
 Reading:

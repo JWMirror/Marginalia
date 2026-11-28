@@ -46,7 +46,9 @@ export const BOOK_UNGROUPED_ID = '';
 
 export const DEFAULT_SYSTEM_SETTINGS: Partial<SystemSettings> = {
   keepLogin: false,
-  autoUpload: true,
+  // Kept for backwards-compatible settings deserialization. Cloud upload is not exposed
+  // or triggered by the desktop app, so newly created settings are local-first.
+  autoUpload: false,
   alwaysOnTop: false,
   openBookInNewWindow: true,
   alwaysShowStatusBar: false,

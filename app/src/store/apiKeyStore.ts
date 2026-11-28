@@ -1,12 +1,38 @@
 import { create } from 'zustand';
 
+export type ExternalTokenLoadResult = {
+  codex: 'loaded' | 'missing' | 'expired' | 'error';
+};
+
 interface ApiKeyState {
   keys: Record<string, string>;
   getKey: (provider: string) => string | undefined;
   setKey: (provider: string, key: string) => void;
   removeKey: (provider: string) => void;
   getConfiguredProviders: () => string[];
-  loadExternalTokens: () => Promise<void>;
+  loadExternalTokens: () => Promise<ExternalTokenLoadResult>;
+}
+
+function getJwtExpiry(token: string): number | null {
+  const payload = token.split('.')[1];
+  if (!payload) return null;
+
+  try {
+    const normalized = payload.replace(/-/g, '+').replace(/_/g, '/');
+    const decoded = atob(normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '='));
+    const claims = JSON.parse(decoded) as { exp?: unknown };
+    return typeof claims.exp === 'number' ? claims.exp : null;
+  } catch {
+    // Some OAuth access tokens may not be JWTs. Let the server validate those.
+    return null;
+  }
+}
+
+function isExpired(token: string): boolean {
+  const expiry = getJwtExpiry(token);
+  // Include a small clock-skew window so we do not send a token that is about
+  // to expire while the request is being created.
+  return expiry !== null && expiry * 1000 <= Date.now() + 30_000;
 }
 
 export const useApiKeyStore = create<ApiKeyState>()((set, get) => ({
@@ -25,6 +51,7 @@ export const useApiKeyStore = create<ApiKeyState>()((set, get) => ({
       .map(([k]) => k),
   loadExternalTokens: async () => {
     const { invoke } = await import('@tauri-apps/api/core');
+    const result: ExternalTokenLoadResult = { codex: 'missing' };
 
     // Try to load OAuth token from Claude Code keychain on macOS
     try {
@@ -44,7 +71,9 @@ export const useApiKeyStore = create<ApiKeyState>()((set, get) => ({
       // Not on macOS or no Claude Code credentials — ignore
     }
 
-    // Try to load OpenAI Codex token from ~/.codex/auth.json
+    // Read OpenAI Codex token from ~/.codex/auth.json every time this function
+    // is called. The Codex CLI can refresh this file while Marginalia remains
+    // open, so this must not rely on the value loaded during mount.
     try {
       const { homeDir } = await import('@tauri-apps/api/path');
       const home = await homeDir();
@@ -53,15 +82,55 @@ export const useApiKeyStore = create<ApiKeyState>()((set, get) => ({
         path: codexPath,
       });
       if (content) {
-        const data = JSON.parse(content);
-        if (data.tokens?.access_token) {
+        const data = JSON.parse(content) as {
+          tokens?: { access_token?: unknown };
+        };
+        const accessToken = data.tokens?.access_token;
+        if (typeof accessToken === 'string' && accessToken.length > 0 && !isExpired(accessToken)) {
           set((state) => ({
-            keys: { ...state.keys, 'openai-codex': data.tokens.access_token },
+            keys: { ...state.keys, 'openai-codex': accessToken },
           }));
+          result.codex = 'loaded';
+          console.info('[Marginalia AI] codex_auth_loaded', {
+            source: '~/.codex/auth.json',
+            accessTokenPresent: true,
+            accessTokenExpired: false,
+          });
+        } else {
+          set((state) => {
+            const { 'openai-codex': _, ...keys } = state.keys;
+            return { keys };
+          });
+          result.codex = accessToken ? 'expired' : 'missing';
+          console.warn('[Marginalia AI] codex_auth_unavailable', {
+            source: '~/.codex/auth.json',
+            accessTokenPresent: Boolean(accessToken),
+            accessTokenExpired: typeof accessToken === 'string' && isExpired(accessToken),
+          });
         }
+      } else {
+        set((state) => {
+          const { 'openai-codex': _, ...keys } = state.keys;
+          return { keys };
+        });
+        result.codex = 'missing';
+        console.warn('[Marginalia AI] codex_auth_unavailable', {
+          source: '~/.codex/auth.json',
+          accessTokenPresent: false,
+          accessTokenExpired: false,
+        });
       }
     } catch {
-      // No Codex auth — ignore
+      set((state) => {
+        const { 'openai-codex': _, ...keys } = state.keys;
+        return { keys };
+      });
+      result.codex = 'error';
+      console.warn('[Marginalia AI] codex_auth_read_failed', {
+        source: '~/.codex/auth.json',
+      });
     }
+
+    return result;
   },
 }));
