@@ -1,8 +1,6 @@
 import clsx from 'clsx';
 import React from 'react';
 import {
-  MdOutlineCloudDownload,
-  MdOutlineCloudUpload,
   MdOutlineDelete,
   MdSaveAlt,
   MdExpandMore,
@@ -32,10 +30,7 @@ interface BookDetailViewProps {
   metadata: BookMetadata | null;
   fileSize: number | null;
   onDelete?: () => void;
-  onDeleteCloudBackup?: () => void;
   onDeleteLocalCopy?: () => void;
-  onDownload?: () => void;
-  onUpload?: () => void;
   onExport?: () => void;
 }
 
@@ -44,10 +39,7 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
   metadata,
   fileSize,
   onDelete,
-  onDeleteCloudBackup,
   onDeleteLocalCopy,
-  onDownload,
-  onUpload,
   onExport,
 }) => {
   const _ = useTranslation();
@@ -102,15 +94,8 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                   <MenuItem
                     noIcon
                     transient
-                    label={_('Remove from Cloud & Device')}
+                    label={_('Delete Book')}
                     onClick={onDelete}
-                  />
-                  <MenuItem
-                    noIcon
-                    transient
-                    label={_('Remove from Cloud Only')}
-                    onClick={onDeleteCloudBackup}
-                    disabled={!book.uploadedAt}
                   />
                   <MenuItem
                     noIcon
@@ -121,16 +106,6 @@ const BookDetailView: React.FC<BookDetailViewProps> = ({
                   />
                 </div>
               </Dropdown>
-            )}
-            {book.uploadedAt && onDownload && (
-              <button onClick={onDownload} title={_('Download from Cloud')}>
-                <MdOutlineCloudDownload className='fill-base-content' />
-              </button>
-            )}
-            {book.downloadedAt && onUpload && (
-              <button onClick={onUpload} title={_('Upload to Cloud')}>
-                <MdOutlineCloudUpload className='fill-base-content' />
-              </button>
             )}
             {book.downloadedAt && onExport && (
               <button onClick={onExport} title={_('Export Book')}>

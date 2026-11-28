@@ -18,10 +18,7 @@ interface BookDetailModalProps {
   book: Book;
   isOpen: boolean;
   onClose: () => void;
-  handleBookDownload?: (book: Book, options?: { redownload?: boolean; queued?: boolean }) => void;
-  handleBookUpload?: (book: Book) => void;
   handleBookDelete?: (book: Book) => void;
-  handleBookDeleteCloudBackup?: (book: Book) => void;
   handleBookDeleteLocalCopy?: (book: Book) => void;
 }
 
@@ -35,10 +32,7 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
   book,
   isOpen,
   onClose,
-  handleBookDownload,
-  handleBookUpload,
   handleBookDelete,
-  handleBookDeleteCloudBackup,
   handleBookDeleteLocalCopy,
 }) => {
   const _ = useTranslation();
@@ -49,16 +43,11 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
   const [bookMeta, setBookMeta] = useState<BookMetadata | null>(null);
   const [fileSize, setFileSize] = useState<number | null>(null);
 
-  const deleteConfigs: Record<DeleteAction, DeleteConfig> = {
+  const deleteConfigs: Partial<Record<DeleteAction, DeleteConfig>> = {
     both: {
       title: _('Confirm Deletion'),
       message: _('Are you sure to delete the selected book?'),
       handler: handleBookDelete,
-    },
-    cloud: {
-      title: _('Confirm Deletion'),
-      message: _('Are you sure to delete the cloud backup of the selected book?'),
-      handler: handleBookDeleteCloudBackup,
     },
     local: {
       title: _('Confirm Deletion'),
@@ -99,6 +88,7 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
     if (!activeDeleteAction) return;
 
     const config = deleteConfigs[activeDeleteAction];
+    if (!config) return;
     handleClose();
 
     if (config.handler) {
@@ -111,22 +101,7 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
   };
 
   const handleDelete = () => handleDeleteAction('both');
-  const handleDeleteCloudBackup = () => handleDeleteAction('cloud');
   const handleDeleteLocalCopy = () => handleDeleteAction('local');
-
-  const handleRedownload = async () => {
-    handleClose();
-    if (handleBookDownload) {
-      handleBookDownload(book, { redownload: true, queued: false });
-    }
-  };
-
-  const handleReupload = async () => {
-    handleClose();
-    if (handleBookUpload) {
-      handleBookUpload(book);
-    }
-  };
 
   const handleBookExport = async () => {
     setIsLoading(true);
@@ -163,12 +138,7 @@ const BookDetailModal: React.FC<BookDetailModalProps> = ({
               metadata={bookMeta}
               fileSize={fileSize}
               onDelete={handleBookDelete ? handleDelete : undefined}
-              onDeleteCloudBackup={
-                handleBookDeleteCloudBackup ? handleDeleteCloudBackup : undefined
-              }
               onDeleteLocalCopy={handleBookDeleteLocalCopy ? handleDeleteLocalCopy : undefined}
-              onDownload={handleBookDownload ? handleRedownload : undefined}
-              onUpload={handleBookUpload ? handleReupload : undefined}
               onExport={handleBookExport}
             />
           </div>

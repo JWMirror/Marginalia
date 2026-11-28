@@ -1,19 +1,47 @@
 import { Agent } from '@mariozechner/pi-agent-core';
 import type { AgentMessage } from '@mariozechner/pi-agent-core';
 import { getModel } from '@mariozechner/pi-ai';
-import type { UserMessage, AssistantMessage } from '@mariozechner/pi-ai';
+import type { UserMessage, AssistantMessage, ImageContent } from '@mariozechner/pi-ai';
 import { createTauriStreamFn } from './tauriFetch';
 import type { ChatMessage } from './chatPersistence';
+import { getCodexModelOption } from './codexModels';
 export { webSearchTool } from './tools/webSearch';
 
 export function createReadingAgent(config: {
   provider: string;
   modelId: string;
-  getApiKey: (provider: string) => string | undefined;
+  modelApi?: string;
+  getApiKey: (provider: string) => Promise<string | undefined> | string | undefined;
 }) {
   // Dynamic provider/model selection requires bypassing strict generics
   // eslint-disable-next-line @typescript-eslint/no-unsafe-function-type
-  const model = (getModel as Function)(config.provider, config.modelId);
+  const getDynamicModel = getModel as Function;
+  let model = getDynamicModel(config.provider, config.modelId);
+
+  // pi-ai 0.61.1 uses a static model registry. Its Codex Responses transport
+  // can send newer server model IDs, so reuse the registered Codex definition
+  // and replace only the model ID instead of upgrading the dependency.
+  const catalogModel =
+    config.provider === 'openai-codex' ? getCodexModelOption(config.modelId) : undefined;
+  if (
+    !model &&
+    config.provider === 'openai-codex' &&
+    (config.modelApi === 'responses-lite' || catalogModel?.api === 'responses-lite')
+  ) {
+    const codexTemplate = getDynamicModel('openai-codex', 'gpt-5.4');
+    if (catalogModel && codexTemplate) {
+      model = {
+        ...codexTemplate,
+        id: config.modelId,
+        name: config.modelId,
+        input: catalogModel.supportsImage ? ['text', 'image'] : ['text'],
+      };
+    }
+  }
+  if (!model) {
+    throw new Error(`Unsupported model: ${config.provider}/${config.modelId}`);
+  }
+
   return new Agent({
     initialState: {
       systemPrompt: '',
@@ -68,7 +96,17 @@ const ZERO_USAGE = {
 export function chatMessagesToAgentMessages(msgs: ChatMessage[], provider: string, modelId: string): AgentMessage[] {
   return msgs.map((m): AgentMessage => {
     if (m.role === 'user') {
-      return { role: 'user', content: m.content, timestamp: m.timestamp } satisfies UserMessage;
+      const content = m.images?.length
+        ? [
+            { type: 'text' as const, text: m.content },
+            ...m.images.map((image): ImageContent => ({
+              type: 'image',
+              data: image.data,
+              mimeType: image.mimeType,
+            })),
+          ]
+        : m.content;
+      return { role: 'user', content, timestamp: m.timestamp } satisfies UserMessage;
     }
     return {
       role: 'assistant',
