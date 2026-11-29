@@ -98,10 +98,11 @@ const ChatPanel: React.FC = () => {
   );
   const {
     isSelectingRegion,
-    regionImage,
+    regionImages,
     regionError,
     setRegionSelectionActive,
-    clearRegionImage,
+    removeRegionImage,
+    clearRegionImages,
   } = useMultimodalStore();
   const canSelectPdfRegion = bookData?.book?.format === 'PDF';
   const [messages, setMessages] = useState<ChatMessage[]>([]);
@@ -112,6 +113,7 @@ const ChatPanel: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [showInspect, setShowInspect] = useState(false);
   const [activeTool, setActiveTool] = useState<string | null>(null);
+  const [previewImageIndex, setPreviewImageIndex] = useState<number | null>(null);
 
   const agentRef = useRef<Agent | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
@@ -216,8 +218,13 @@ const ChatPanel: React.FC = () => {
 
   const handleSend = async () => {
     const text = input.trim();
-    if (!text && !pendingContext && !regionImage) return;
+    if (!text && !pendingContext && regionImages.length === 0) return;
     if (isStreaming) return;
+
+    // Snapshot the ordered attachment list so later UI actions cannot change
+    // the request currently being sent.
+    const imagesForRequest = regionImages.map((image) => ({ ...image }));
+    const messagesBeforeSend = messages;
 
     const authResult = await loadExternalTokens();
     const apiKey = getKey(provider);
@@ -232,7 +239,7 @@ const ChatPanel: React.FC = () => {
 
     const agent = getOrCreateAgent();
 
-    if (regionImage) {
+    if (imagesForRequest.length > 0) {
       const inputModalities = agent.state.model.input;
       if (!Array.isArray(inputModalities) || !inputModalities.includes('image')) {
         setError('当前模型不支持图片输入，请切换到支持视觉理解的模型后重试。');
@@ -249,7 +256,7 @@ const ChatPanel: React.FC = () => {
     }));
     agent.setTools(webSearchEnabled ? [webSearchTool] : []);
 
-    const promptText = text || (regionImage ? 'What is shown in this region?' : 'What does this mean?');
+    const promptText = text || (imagesForRequest.length > 0 ? 'What is shown in these regions?' : 'What does this mean?');
 
     // Build full context message for the AI (includes surrounding text, chapter refs)
     const aiContent = buildUserMessageWithContext(
@@ -266,7 +273,7 @@ const ChatPanel: React.FC = () => {
       role: 'user',
       content: promptText,
       timestamp: Date.now(),
-      ...(regionImage ? { images: [regionImage] } : {}),
+      ...(imagesForRequest.length > 0 ? { images: imagesForRequest } : {}),
       ...(pendingContext ? {
         selection: {
           text: pendingContext.selectedText,
@@ -275,16 +282,16 @@ const ChatPanel: React.FC = () => {
       } : {}),
     };
     setMessages((prev) => [...prev, userMsg]);
-    setInput('');
-    if (inputRef.current) inputRef.current.style.height = 'auto';
-    setPendingContext(null);
+    // Disable additional region captures while the request is in flight, but
+    // keep pending images/context until the request succeeds.
     setRegionSelectionActive(false);
-    clearRegionImage();
     setIsStreaming(true);
     setStreamingContent('');
     setError(null);
 
     let accumulatedText = '';
+    let requestSucceeded = false;
+    let requestAborted = false;
 
     const unsubscribe = agent.subscribe((event: AgentEvent) => {
       if (event.type === 'message_update') {
@@ -338,6 +345,9 @@ const ChatPanel: React.FC = () => {
         setActiveTool(null);
       }
       if (event.type === 'agent_end') {
+        requestAborted = event.messages.some(
+          (message) => message.role === 'assistant' && message.stopReason === 'aborted',
+        );
         const agentError = event.messages
           .map((message) => getAgentError(message))
           .find((message): message is string => Boolean(message));
@@ -355,19 +365,24 @@ const ChatPanel: React.FC = () => {
     });
 
     try {
-      const images: ImageContent[] = regionImage
-        ? [{ type: 'image', data: regionImage.data, mimeType: regionImage.mimeType }]
-        : [];
+      const images: ImageContent[] = imagesForRequest.map((image) => ({
+        type: 'image',
+        data: image.data,
+        mimeType: image.mimeType,
+      }));
       await agent.prompt(aiContent, images.length > 0 ? images : undefined);
       const agentError = agent.state.error;
-      if (agentError) {
-        logAgentError(agentError);
-        if (provider === 'openai-codex' && isCodexAuthError(agentError)) {
+      if (agentError || requestAborted) {
+        const failureMessage = agentError || 'AI request was stopped.';
+        logAgentError(failureMessage);
+        if (provider === 'openai-codex' && isCodexAuthError(failureMessage)) {
           removeKey('openai-codex');
         }
-        setError(agentError);
+        setError(failureMessage);
         setIsStreaming(false);
         setStreamingContent('');
+      } else {
+        requestSucceeded = true;
       }
     } catch (e) {
       const errMsg = e instanceof Error ? e.message : 'Unknown error';
@@ -380,6 +395,18 @@ const ChatPanel: React.FC = () => {
       setStreamingContent('');
     } finally {
       unsubscribe();
+      if (requestSucceeded) {
+        setInput('');
+        if (inputRef.current) inputRef.current.style.height = 'auto';
+        setPendingContext(null);
+        clearRegionImages();
+        setPreviewImageIndex(null);
+      } else {
+        // Do not leave a failed request in the visible/persisted history. The
+        // pending text and images stay available for a retry.
+        setMessages(messagesBeforeSend);
+        agent.replaceMessages(chatMessagesToAgentMessages(messagesBeforeSend, provider, modelId));
+      }
     }
   };
 
@@ -399,7 +426,8 @@ const ChatPanel: React.FC = () => {
     setMessages([]);
     setStreamingContent('');
     setError(null);
-    clearRegionImage();
+    clearRegionImages();
+    setPreviewImageIndex(null);
     setRegionSelectionActive(false);
     if (agentRef.current) {
       agentRef.current.replaceMessages([]);
@@ -420,7 +448,8 @@ const ChatPanel: React.FC = () => {
     setMessages([]);
     setStreamingContent('');
     setError(null);
-    clearRegionImage();
+    clearRegionImages();
+    setPreviewImageIndex(null);
     setRegionSelectionActive(false);
     if (agentRef.current) {
       agentRef.current.replaceMessages([]);
@@ -448,7 +477,7 @@ const ChatPanel: React.FC = () => {
   return (
     <div
       className={clsx(
-        'chat-panel flex flex-col border-l border-base-300 bg-base-100',
+        'chat-panel flex shrink-0 flex-col border-l border-base-300 bg-base-100',
         isPinned ? 'relative' : 'fixed right-0 top-0 bottom-0 z-[45] shadow-xl',
       )}
       style={{ width: panelWidth, minWidth: 280, maxWidth: 800 }}
@@ -597,24 +626,40 @@ const ChatPanel: React.FC = () => {
         <div ref={messagesEndRef} />
       </div>
 
-      {/* Pending context preview */}
-      {(regionImage || regionError) && (
+      {/* Pending image attachments and text context preview */}
+      {(regionImages.length > 0 || regionError) && (
         <div className='border-t border-base-300 px-3 py-2 bg-base-200/50'>
-          {regionImage && (
-            <div className='flex items-start gap-2'>
-              <img
-                src={`data:${regionImage.mimeType};base64,${regionImage.data}`}
-                alt='Selected PDF region preview'
-                className='max-h-24 max-w-[180px] rounded border border-base-300 object-contain'
-              />
-              <button
-                className='btn btn-ghost btn-xs btn-square shrink-0'
-                onClick={clearRegionImage}
-                title='Remove selected image'
-                aria-label='Remove selected image'
-              >
-                <FiX size={12} />
-              </button>
+          {regionImages.length > 0 && (
+            <div className='flex flex-wrap items-start gap-2'>
+              {regionImages.map((image, imageIndex) => (
+                <div key={imageIndex} className='relative'>
+                  <button
+                    type='button'
+                    className='block rounded border border-base-300 hover:border-primary focus:border-primary focus:outline-none'
+                    onClick={() => setPreviewImageIndex(imageIndex)}
+                    title={`Preview selected PDF region ${imageIndex + 1}`}
+                    aria-label={`Preview selected PDF region ${imageIndex + 1}`}
+                  >
+                    <img
+                      src={`data:${image.mimeType};base64,${image.data}`}
+                      alt={`Selected PDF region ${imageIndex + 1}`}
+                      className='h-20 w-24 rounded object-contain'
+                    />
+                  </button>
+                  <button
+                    type='button'
+                    className='btn btn-circle btn-error btn-xs absolute -right-1 -top-1'
+                    onClick={() => {
+                      removeRegionImage(imageIndex);
+                      setPreviewImageIndex(null);
+                    }}
+                    title={`Remove selected PDF region ${imageIndex + 1}`}
+                    aria-label={`Remove selected PDF region ${imageIndex + 1}`}
+                  >
+                    <FiX size={11} />
+                  </button>
+                </div>
+              ))}
             </div>
           )}
           {regionError && <div className='mt-1 text-xs text-error'>{regionError}</div>}
@@ -669,8 +714,8 @@ const ChatPanel: React.FC = () => {
             ref={inputRef}
             className='flex-1 resize-none bg-transparent text-sm outline-none min-h-[20px] max-h-[120px] placeholder:text-base-content/40'
             placeholder={
-              regionImage
-                ? 'Ask about this image...'
+              regionImages.length > 0
+                ? 'Ask about these images...'
                 : pendingContext
                   ? 'Ask about this selection...'
                   : 'Ask about the book...'
@@ -693,7 +738,7 @@ const ChatPanel: React.FC = () => {
             <button
               className='btn btn-xs btn-circle btn-primary'
               onClick={handleSend}
-              disabled={!input.trim() && !pendingContext && !regionImage}
+              disabled={!input.trim() && !pendingContext && regionImages.length === 0}
               title='Send'
             >
               <FiSend size={12} />
@@ -701,6 +746,41 @@ const ChatPanel: React.FC = () => {
           )}
         </div>
       </div>
+
+      {previewImageIndex !== null && regionImages[previewImageIndex] && (
+        <dialog
+          open
+          className='fixed inset-0 z-[60] flex items-center justify-center bg-black/70 p-6'
+          aria-label='Selected PDF region preview'
+          onCancel={() => setPreviewImageIndex(null)}
+        >
+          <button
+            type='button'
+            className='absolute inset-0 h-full w-full cursor-default'
+            onClick={() => setPreviewImageIndex(null)}
+            aria-label='Close image preview'
+          />
+          <div className='relative z-10 max-h-full max-w-full rounded-lg bg-base-100 p-3 shadow-2xl'>
+            <button
+              type='button'
+              className='btn btn-circle btn-sm absolute right-5 top-5 z-10 bg-base-100/90'
+              onClick={() => setPreviewImageIndex(null)}
+              title='Close image preview'
+              aria-label='Close image preview'
+            >
+              <FiX size={14} />
+            </button>
+            <img
+              src={`data:${regionImages[previewImageIndex].mimeType};base64,${regionImages[previewImageIndex].data}`}
+              alt={`Selected PDF region ${previewImageIndex + 1}`}
+              className='max-h-[80vh] max-w-[85vw] object-contain'
+            />
+            <div className='pt-2 text-center text-xs text-base-content/60'>
+              {previewImageIndex + 1} / {regionImages.length}
+            </div>
+          </div>
+        </dialog>
+      )}
 
       {showInspect && (
         <InspectOverlay

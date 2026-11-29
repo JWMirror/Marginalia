@@ -12,7 +12,12 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { useParallelViewStore } from '@/store/parallelViewStore';
 import { useChatStore } from '@/store/chatStore';
-import { useMultimodalStore } from '@/store/multimodalStore';
+import {
+  getImageAttachmentsDataBytes,
+  MAX_PENDING_REGION_IMAGE_DATA_BYTES,
+  MAX_PENDING_REGION_IMAGES,
+  useMultimodalStore,
+} from '@/store/multimodalStore';
 import { useMouseEvent, useTouchEvent, useLongPressEvent } from '../hooks/useIframeEvents';
 import { usePagination } from '../hooks/usePagination';
 import { useFoliateEvents } from '../hooks/useFoliateEvents';
@@ -666,7 +671,21 @@ const FoliateViewer: React.FC<{
         cleanups.set(
           doc,
           mountPdfRegionSelection(doc, {
-            onSelected: (image) => useMultimodalStore.getState().setRegionImage(image),
+            onSelected: (image) => {
+              const state = useMultimodalStore.getState();
+              if (state.regionImages.length >= MAX_PENDING_REGION_IMAGES) {
+                state.setRegionError(
+                  `You can attach up to ${MAX_PENDING_REGION_IMAGES} PDF regions at a time.`,
+                );
+                return;
+              }
+              const nextImages = [...state.regionImages, image];
+              if (getImageAttachmentsDataBytes(nextImages) > MAX_PENDING_REGION_IMAGE_DATA_BYTES) {
+                state.setRegionError('The selected PDF images are too large to send together. Remove an image and try again.');
+                return;
+              }
+              state.addRegionImage(image);
+            },
             onError: (message) => useMultimodalStore.getState().setRegionError(message),
           }),
         );
