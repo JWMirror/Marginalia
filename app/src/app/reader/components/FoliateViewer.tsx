@@ -12,7 +12,12 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useCustomFontStore } from '@/store/customFontStore';
 import { useParallelViewStore } from '@/store/parallelViewStore';
 import { useChatStore } from '@/store/chatStore';
-import { useMultimodalStore } from '@/store/multimodalStore';
+import {
+  getImageAttachmentsDataBytes,
+  MAX_PENDING_REGION_IMAGE_DATA_BYTES,
+  MAX_PENDING_REGION_IMAGES,
+  useMultimodalStore,
+} from '@/store/multimodalStore';
 import { useMouseEvent, useTouchEvent, useLongPressEvent } from '../hooks/useIframeEvents';
 import { usePagination } from '../hooks/usePagination';
 import { useFoliateEvents } from '../hooks/useFoliateEvents';
@@ -56,6 +61,7 @@ import { lockScreenOrientation } from '@/utils/bridge';
 import { useBookCoverAutoSave } from '../hooks/useAutoSaveBookCover';
 import { manageSyntaxHighlighting } from '@/utils/highlightjs';
 import { getViewInsets } from '@/utils/insets';
+import { getEffectivePdfZoomMode, logPdfLayoutDiagnostic } from '@/utils/pdfLayout';
 import { handleA11yNavigation } from '@/utils/a11y';
 import { isCJKLang } from '@/utils/lang';
 import { getLocale } from '@/utils/misc';
@@ -541,9 +547,25 @@ const FoliateViewer: React.FC<{
         view.renderer.removeAttribute('animated');
       }
       if (bookDoc?.rendition?.layout === 'pre-paginated') {
-        view.renderer.setAttribute('zoom', viewSettings.zoomMode);
+        const effectiveZoomMode = getEffectivePdfZoomMode(
+          viewSettings.zoomMode,
+          viewSettings.spreadMode,
+        );
+        view.renderer.setAttribute(
+          'zoom',
+          effectiveZoomMode,
+        );
         view.renderer.setAttribute('spread', viewSettings.spreadMode);
         view.renderer.setAttribute('scale-factor', viewSettings.zoomLevel);
+        logPdfLayoutDiagnostic('renderer-setup', {
+          bookKey,
+          settingsSpreadMode: viewSettings.spreadMode,
+          rendererSpreadMode: view.renderer.getAttribute('spread'),
+          settingsZoomMode: viewSettings.zoomMode,
+          rendererZoomMode: view.renderer.getAttribute('zoom'),
+          effectiveZoomMode,
+          container: containerRef.current?.getBoundingClientRect(),
+        });
       } else {
         view.renderer.setAttribute('max-column-count', maxColumnCount);
         view.renderer.setAttribute('max-inline-size', `${maxInlineSize}px`);
@@ -649,7 +671,21 @@ const FoliateViewer: React.FC<{
         cleanups.set(
           doc,
           mountPdfRegionSelection(doc, {
-            onSelected: (image) => useMultimodalStore.getState().setRegionImage(image),
+            onSelected: (image) => {
+              const state = useMultimodalStore.getState();
+              if (state.regionImages.length >= MAX_PENDING_REGION_IMAGES) {
+                state.setRegionError(
+                  `You can attach up to ${MAX_PENDING_REGION_IMAGES} PDF regions at a time.`,
+                );
+                return;
+              }
+              const nextImages = [...state.regionImages, image];
+              if (getImageAttachmentsDataBytes(nextImages) > MAX_PENDING_REGION_IMAGE_DATA_BYTES) {
+                state.setRegionError('The selected PDF images are too large to send together. Remove an image and try again.');
+                return;
+              }
+              state.addRegionImage(image);
+            },
             onError: (message) => useMultimodalStore.getState().setRegionError(message),
           }),
         );

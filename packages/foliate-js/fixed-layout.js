@@ -31,6 +31,15 @@ const getViewport = (doc, viewport) => {
     return { width: 1000, height: 2000 }
 }
 
+const logLayoutDiagnostic = (phase, details) => {
+    try {
+        if (globalThis.localStorage?.getItem('marginalia.debug.pdf-layout') !== '1') return
+    } catch {
+        return
+    }
+    console.debug(`[PDF layout] ${phase}`, details)
+}
+
 export class FixedLayout extends HTMLElement {
     static observedAttributes = ['zoom', 'scale-factor', 'spread', 'flow']
     #root = this.attachShadow({ mode: 'open' })
@@ -123,6 +132,12 @@ export class FixedLayout extends HTMLElement {
                 this.#render()
                 break
             case 'spread':
+                logLayoutDiagnostic('renderer-attribute', {
+                    requestedSpreadMode: value,
+                    currentSpreadMode: this.spread,
+                    index: this.#index,
+                    hasBook: Boolean(this.book),
+                })
                 this.#respread(value)
                 break
             case 'flow':
@@ -228,6 +243,23 @@ export class FixedLayout extends HTMLElement {
         scale *= this.#scaleFactor
         this.#totalScaleFactor = scale
 
+        logLayoutDiagnostic('render', {
+            spreadMode: this.spread,
+            zoomMode: this.#zoom,
+            scaleFactor: this.#scaleFactor,
+            effectiveScale: scale,
+            host: { width, height },
+            frames: {
+                center: Boolean(this.#center),
+                left: Boolean(this.#left),
+                right: Boolean(this.#right),
+            },
+            pageViewport: {
+                left: { width: left.width, height: left.height },
+                right: { width: right.width, height: right.height },
+            },
+        })
+
         const renderPromises = []
         const transform = ({frame, styles}) => {
             let { element, iframe, width, height, blank, onZoom } = frame
@@ -287,6 +319,7 @@ export class FixedLayout extends HTMLElement {
                 height: element.clientHeight,
                 containerWidth,
                 containerHeight,
+                offsetLeft: element.getBoundingClientRect().left - container.getBoundingClientRect().left,
             }
         }
         if (this.#center) {
@@ -295,6 +328,15 @@ export class FixedLayout extends HTMLElement {
             const {width, height, containerWidth, containerHeight} = dimensions
             this.#isOverflowX = width > containerWidth
             this.#isOverflowY = height > containerHeight
+            logLayoutDiagnostic('rendered-center-frame', {
+                width,
+                height,
+                containerWidth,
+                containerHeight,
+                horizontalOffset: dimensions.offsetLeft,
+                scrollLeft: this.scrollLeft,
+                scrollWidth: this.scrollWidth,
+            })
         } else {
             const leftDimensions = transform({frame: left, styles: { marginInlineStart: 'auto' }})
             const rightDimensions = transform({frame: right, styles: { marginInlineEnd: 'auto' }})
@@ -303,6 +345,15 @@ export class FixedLayout extends HTMLElement {
             const {width: rightWidth, height: rightHeight} = rightDimensions
             this.#isOverflowX = leftWidth + rightWidth > containerWidth
             this.#isOverflowY = Math.max(leftHeight, rightHeight) > containerHeight
+            logLayoutDiagnostic('rendered-spread-frames', {
+                leftWidth,
+                rightWidth,
+                containerWidth,
+                containerHeight,
+                horizontalOffset: leftDimensions.offsetLeft,
+                scrollLeft: this.scrollLeft,
+                scrollWidth: this.scrollWidth,
+            })
         }
         return renderPromises
     }
@@ -786,9 +837,26 @@ export class FixedLayout extends HTMLElement {
         }, [{}])
     }
     #respread(spreadMode) {
+        if (!this.book) {
+            this.spread = spreadMode
+            logLayoutDiagnostic('spread-mode-deferred', {
+                requestedSpreadMode: spreadMode,
+                reason: 'renderer-not-open',
+            })
+            return
+        }
+
+        // Always rebuild the spread model first. The previous early return
+        // left #spreads in the old two-page shape when the attribute changed
+        // before the initial navigation established #index.
+        this.#spread(spreadMode)
+        logLayoutDiagnostic('spread-model-updated', {
+            spreadMode: this.spread,
+            index: this.#index,
+            spreadCount: this.#spreads?.length,
+        })
         if (this.#index === -1) return
         const section = this.book.sections[this.index]
-        this.#spread(spreadMode)
         const { index } = this.getSpreadOf(section)
         this.#index = -1
         this.#preloadCache.clear()

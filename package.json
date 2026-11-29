@@ -1,6 +1,6 @@
 {
   "name": "marginalia",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "private": true,
   "description": "A desktop ebook reader with a built-in AI companion",
   "author": "Edd Mann <the@eddmann.com>",

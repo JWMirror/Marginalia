@@ -21,9 +21,11 @@ This fork focuses on improving the AI-assisted reading experience for technical 
 - Dynamic discovery of available Codex models.
 - Codex as the default AI provider, while retaining Anthropic support.
 - Markdown and LaTeX mathematical rendering.
-- PDF region selection and image-based questions.
+- Accurate PDF region selection with coordinate-safe cropping.
+- Multiple PDF image attachments in a single AI question.
+- Single-page PDF Fit Width and double-page Fit Page defaults with responsive layout.
 - Removal of inactive cloud synchronization controls.
-- Improved diagnostic logging and rendering tests.
+- Improved diagnostic logging, rendering tests, and PDF layout diagnostics.
 - Documentation of local-first storage and data privacy.
 
 The original project name, authorship, and license are retained.
@@ -112,9 +114,12 @@ codex login
 
 ### This Fork
 
-This fork is currently maintained for personal use and does not provide its own prebuilt releases.
+Prebuilt macOS Apple Silicon packages for this fork are available from the
+[JWMirror/Marginalia releases](https://github.com/JWMirror/Marginalia/releases).
+The packages are built for personal use and may not be Apple Developer signed
+or notarized.
 
-To use the modified version, clone this repository and build it from source.
+To build the modified version from source:
 
 ```bash
 git clone https://github.com/JWMirror/Marginalia.git
@@ -122,6 +127,9 @@ cd Marginalia
 make install
 make build
 ```
+
+The `v0.1.0` release includes the current PDF layout and region-selection fixes,
+multi-image AI attachments, and the associated regression tests.
 
 ### Original Marginalia
 
