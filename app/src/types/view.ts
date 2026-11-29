@@ -65,6 +65,7 @@ export interface FoliateView extends HTMLElement {
     containerPosition: number;
     sideProp: 'width' | 'height';
     setAttribute: (name: string, value: string | number) => void;
+    getAttribute: (name: string) => string | null;
     removeAttribute: (name: string) => void;
     next: () => Promise<void>;
     prev: () => Promise<void>;

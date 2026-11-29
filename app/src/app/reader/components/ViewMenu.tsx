@@ -17,6 +17,7 @@ import { useSettingsStore } from '@/store/settingsStore';
 import { useTranslation } from '@/hooks/useTranslation';
 import { getStyles } from '@/utils/style';
 import { getMaxInlineSize } from '@/utils/config';
+import { getEffectivePdfZoomMode, logPdfLayoutDiagnostic } from '@/utils/pdfLayout';
 import { saveViewSettings } from '@/helpers/settings';
 import { tauriHandleToggleFullScreen } from '@/utils/window';
 import MenuItem from '@/components/MenuItem';
@@ -44,6 +45,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ bookKey, setIsDropdownOpen }) => {
   const [invertImgColorInDark, setInvertImgColorInDark] = useState(
     viewSettings!.invertImgColorInDark,
   );
+  const effectiveZoomMode = getEffectivePdfZoomMode(zoomMode, spreadMode);
 
   const zoomIn = () => setZoomLevel((prev) => Math.min(prev + ZOOM_STEP, MAX_ZOOM_LEVEL));
   const zoomOut = () => setZoomLevel((prev) => Math.max(prev - ZOOM_STEP, MIN_ZOOM_LEVEL));
@@ -96,7 +98,16 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ bookKey, setIsDropdownOpen }) => {
   useEffect(() => {
     if (zoomMode === viewSettings.zoomMode) return;
     viewSettings.zoomMode = zoomMode;
-    getView(bookKey)?.renderer.setAttribute('zoom', zoomMode);
+    getView(bookKey)?.renderer.setAttribute(
+      'zoom',
+      getEffectivePdfZoomMode(zoomMode, spreadMode),
+    );
+    logPdfLayoutDiagnostic('zoom-mode-change', {
+      bookKey,
+      requestedZoomMode: zoomMode,
+      spreadMode,
+      effectiveZoomMode: getEffectivePdfZoomMode(zoomMode, spreadMode),
+    });
     setViewSettings(bookKey, viewSettings);
     saveViewSettings(envConfig, bookKey, 'zoomMode', zoomMode, true, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -105,7 +116,20 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ bookKey, setIsDropdownOpen }) => {
   useEffect(() => {
     if (spreadMode === viewSettings.spreadMode) return;
     viewSettings.spreadMode = spreadMode;
+    if (bookData.bookDoc?.rendition) {
+      bookData.bookDoc.rendition.spread = spreadMode;
+    }
     getView(bookKey)?.renderer.setAttribute('spread', spreadMode);
+    getView(bookKey)?.renderer.setAttribute(
+      'zoom',
+      getEffectivePdfZoomMode(viewSettings.zoomMode, spreadMode),
+    );
+    logPdfLayoutDiagnostic('spread-mode-change', {
+      bookKey,
+      requestedSpreadMode: spreadMode,
+      settingsSpreadMode: viewSettings.spreadMode,
+      effectiveZoomMode: getEffectivePdfZoomMode(viewSettings.zoomMode, spreadMode),
+    });
     setViewSettings(bookKey, viewSettings);
     saveViewSettings(envConfig, bookKey, 'spreadMode', spreadMode, true, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -203,7 +227,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ bookKey, setIsDropdownOpen }) => {
                 onClick={setZoomMode.bind(null, 'fit-page')}
                 className={clsx(
                   'hover:bg-base-300 text-base-content rounded-full p-2',
-                  zoomMode === 'fit-page' && 'bg-base-300/75',
+                  effectiveZoomMode === 'fit-page' && 'bg-base-300/75',
                 )}
               >
                 <IoMdExpand />
@@ -213,7 +237,7 @@ const ViewMenu: React.FC<ViewMenuProps> = ({ bookKey, setIsDropdownOpen }) => {
                 onClick={setZoomMode.bind(null, 'fit-width')}
                 className={clsx(
                   'hover:bg-base-300 text-base-content rounded-full p-2',
-                  zoomMode === 'fit-width' && 'bg-base-300/75',
+                  effectiveZoomMode === 'fit-width' && 'bg-base-300/75',
                 )}
               >
                 <TbArrowAutofitWidth />

@@ -56,6 +56,7 @@ import { lockScreenOrientation } from '@/utils/bridge';
 import { useBookCoverAutoSave } from '../hooks/useAutoSaveBookCover';
 import { manageSyntaxHighlighting } from '@/utils/highlightjs';
 import { getViewInsets } from '@/utils/insets';
+import { getEffectivePdfZoomMode, logPdfLayoutDiagnostic } from '@/utils/pdfLayout';
 import { handleA11yNavigation } from '@/utils/a11y';
 import { isCJKLang } from '@/utils/lang';
 import { getLocale } from '@/utils/misc';
@@ -541,9 +542,25 @@ const FoliateViewer: React.FC<{
         view.renderer.removeAttribute('animated');
       }
       if (bookDoc?.rendition?.layout === 'pre-paginated') {
-        view.renderer.setAttribute('zoom', viewSettings.zoomMode);
+        const effectiveZoomMode = getEffectivePdfZoomMode(
+          viewSettings.zoomMode,
+          viewSettings.spreadMode,
+        );
+        view.renderer.setAttribute(
+          'zoom',
+          effectiveZoomMode,
+        );
         view.renderer.setAttribute('spread', viewSettings.spreadMode);
         view.renderer.setAttribute('scale-factor', viewSettings.zoomLevel);
+        logPdfLayoutDiagnostic('renderer-setup', {
+          bookKey,
+          settingsSpreadMode: viewSettings.spreadMode,
+          rendererSpreadMode: view.renderer.getAttribute('spread'),
+          settingsZoomMode: viewSettings.zoomMode,
+          rendererZoomMode: view.renderer.getAttribute('zoom'),
+          effectiveZoomMode,
+          container: containerRef.current?.getBoundingClientRect(),
+        });
       } else {
         view.renderer.setAttribute('max-column-count', maxColumnCount);
         view.renderer.setAttribute('max-inline-size', `${maxInlineSize}px`);

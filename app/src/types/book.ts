@@ -155,7 +155,7 @@ export interface BookStyle {
   userUIStylesheet: string;
 
   // fixed-layout specific
-  zoomMode: 'fit-page' | 'fit-width' | 'original-size' | 'custom';
+  zoomMode: 'auto' | 'fit-page' | 'fit-width' | 'original-size' | 'custom';
   spreadMode: 'auto' | 'none';
   keepCoverSpread: boolean;
 }

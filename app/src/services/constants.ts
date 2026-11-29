@@ -183,8 +183,8 @@ export const DEFAULT_BOOK_STYLE: BookStyle = {
   userStylesheet: '',
   userUIStylesheet: '',
 
-  zoomMode: 'fit-page',
-  spreadMode: 'auto',
+  zoomMode: 'auto',
+  spreadMode: 'none',
   keepCoverSpread: true,
 };
 
